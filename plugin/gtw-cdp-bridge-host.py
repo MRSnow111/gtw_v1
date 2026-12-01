@@ -18,6 +18,7 @@ Local backend: если браузер агента запущен НА хост
 DevToolsActivePort), мост подключается к нему напрямую; контейнер — fallback.
 """
 import asyncio
+import glob
 import json
 import os
 import subprocess
@@ -50,13 +51,20 @@ LOCAL_PROFILES = [
     "/home/hermes/.hermes/bot-desktop/browser-profile",
     "/home/pn/.hermes/bot-desktop/browser-profile",
 ]
+# Local backend: браузер агента живёт в ephemeral-профилях cache/browser/chromium/<hash>.
+LOCAL_PROFILE_GLOBS = [
+    "/home/hermes/.hermes/cache/browser/chromium/*/DevToolsActivePort",
+]
 
 
 def local_cdp_port():
     """Порт локального Chromium из DevToolsActivePort, если CDP живой (иначе None)."""
-    for prof in LOCAL_PROFILES:
+    candidates = [os.path.join(p, "DevToolsActivePort") for p in LOCAL_PROFILES]
+    for pattern in LOCAL_PROFILE_GLOBS:
+        candidates.extend(sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True))
+    for devtools in candidates:
         try:
-            with open(os.path.join(prof, "DevToolsActivePort")) as f:
+            with open(devtools) as f:
                 port = int(f.readline().strip())
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
                 if json.load(r).get("webSocketDebuggerUrl"):
