@@ -13,6 +13,9 @@
   4) пробрасывает каждое соединение хост:9333 -> контейнер:9333.
 
 Устойчив к рестарту gateway и пересозданию контейнера: контейнер ищется заново.
+
+Local backend: если браузер агента запущен НА хосте (bot-desktop профиль с
+DevToolsActivePort), мост подключается к нему напрямую; контейнер — fallback.
 """
 import asyncio
 import json
@@ -40,6 +43,27 @@ def _probe(ip):
             return bool(json.load(r).get("webSocketDebuggerUrl"))
     except Exception:
         return False
+
+
+# Профили локального bot-desktop Chromium (агент на local backend).
+LOCAL_PROFILES = [
+    "/home/hermes/.hermes/bot-desktop/browser-profile",
+    "/home/pn/.hermes/bot-desktop/browser-profile",
+]
+
+
+def local_cdp_port():
+    """Порт локального Chromium из DevToolsActivePort, если CDP живой (иначе None)."""
+    for prof in LOCAL_PROFILES:
+        try:
+            with open(os.path.join(prof, "DevToolsActivePort")) as f:
+                port = int(f.readline().strip())
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
+                if json.load(r).get("webSocketDebuggerUrl"):
+                    return port
+        except Exception:
+            continue
+    return None
 
 
 def find_container():
@@ -110,6 +134,18 @@ async def pipe(reader, writer):
 
 
 async def handle(cr, cw):
+    # 1) Локальный браузер (local backend) — прямое подключение.
+    port = await asyncio.to_thread(local_cdp_port)
+    if port:
+        try:
+            ur, uw = await asyncio.open_connection("127.0.0.1", port)
+        except Exception as e:
+            print(f"[host-bridge] локальный CDP 127.0.0.1:{port} недоступен: {e}", flush=True)
+            cw.close()
+            return
+        await asyncio.gather(pipe(cr, uw), pipe(ur, cw))
+        return
+    # 2) Fallback: браузер в sandbox-контейнере.
     cid, ip = await asyncio.to_thread(find_container)
     if not ip:
         print("[host-bridge] контейнер с браузером агента не найден", flush=True)
